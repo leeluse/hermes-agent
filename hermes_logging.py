@@ -13,6 +13,7 @@ secrets are never written to disk.
 """
 
 import logging
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
@@ -45,6 +46,42 @@ _NOISY_LOGGERS = (
     "charset_normalizer",
     "markdown_it",
 )
+
+
+class _SafeConsoleStream:
+    """Best-effort text stream that never raises on console encoding errors."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def write(self, data):
+        try:
+            return self._inner.write(data)
+        except UnicodeEncodeError:
+            encoding = getattr(self._inner, "encoding", None) or "utf-8"
+            safe = data.encode(encoding, errors="replace").decode(encoding, errors="replace")
+            return self._inner.write(safe)
+
+    def flush(self):
+        return self._inner.flush()
+
+    def isatty(self):
+        return self._inner.isatty()
+
+    def fileno(self):
+        return self._inner.fileno()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _sanitize_console_handlers(logger: logging.Logger) -> None:
+    """Wrap console streams so Unicode logging cannot crash on Windows cp949."""
+    for handler in logger.handlers:
+        if isinstance(handler, logging.StreamHandler) and not isinstance(handler, RotatingFileHandler):
+            stream = getattr(handler, "stream", None)
+            if stream is not None and not isinstance(stream, _SafeConsoleStream):
+                handler.stream = _SafeConsoleStream(stream)
 
 
 def setup_logging(
@@ -108,6 +145,7 @@ def setup_logging(
     from agent.redact import RedactingFormatter
 
     root = logging.getLogger()
+    _sanitize_console_handlers(root)
 
     # --- agent.log (INFO+) — the main activity log -------------------------
     _add_rotating_handler(
@@ -156,11 +194,12 @@ def setup_verbose_logging() -> None:
             if getattr(h, "_hermes_verbose", False):
                 return
 
-    handler = logging.StreamHandler()
+    handler = logging.StreamHandler(_SafeConsoleStream(sys.stderr))
     handler.setLevel(logging.DEBUG)
     handler.setFormatter(RedactingFormatter(_LOG_FORMAT_VERBOSE, datefmt="%H:%M:%S"))
     handler._hermes_verbose = True  # type: ignore[attr-defined]
     root.addHandler(handler)
+    _sanitize_console_handlers(root)
 
     # Lower root logger level so DEBUG records reach all handlers.
     if root.level > logging.DEBUG:

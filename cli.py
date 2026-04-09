@@ -28,6 +28,21 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 
+
+def _configure_stdio_utf8() -> None:
+    """Best-effort UTF-8 console output on Windows."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+_configure_stdio_utf8()
+
 logger = logging.getLogger(__name__)
 
 # Suppress startup messages for clean CLI experience
